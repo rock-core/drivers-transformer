@@ -414,3 +414,60 @@ BOOST_AUTO_TEST_CASE( interpolate )
     BOOST_CHECK_EQUAL (translation.isApprox(Eigen::Vector3d(5,0,0)), true);    
 }
 
+std::vector<TransformationType> lastChain;
+
+void interpolation_callback(const base::Time &ts, const base::samples::LaserScan &value, const Transformation &t)
+{
+    // get() only provides the pose, the covariances are available through getChain()
+    gotSample = t.get(ts, lastTransform, true) && t.getChain(ts, lastChain, true);
+    gotCallback = true;
+}
+
+// The weights of both samples are equal at the midpoint. Interpolate closer to
+// the first sample, to verify that each sample gets the right weight.
+BOOST_AUTO_TEST_CASE( interpolate_not_at_midpoint )
+{
+    defaultInit();
+    gotSample = false;
+    lastChain.clear();
+    std::cout << std::endl << "Testcase interpolation not at midpoint" << std::endl;
+    transformer::Transformer tf;
+    base::samples::LaserScan ls;
+    // a quarter of the way from the first to the second transformation
+    ls.time = base::Time::fromMicroseconds(12500);
+
+    Transformation &t = tf.registerTransformation("robot", "laser");
+    int ls_idx = tf.registerDataStreamWithTransform<base::samples::LaserScan>(base::Time::fromMicroseconds(10000), t, &interpolation_callback);
+    tf.pushData(ls_idx, ls.time, ls);
+
+    TransformationType robot2laser;
+    robot2laser.sourceFrame = "robot";
+    robot2laser.targetFrame = "laser";
+    robot2laser.time = base::Time::fromMicroseconds(10000);
+    robot2laser.orientation = Eigen::Quaterniond::Identity();
+    robot2laser.position = Eigen::Vector3d(0,0,0);
+    robot2laser.cov_position = 1.0 * Eigen::Matrix3d::Identity();
+    robot2laser.cov_orientation = 2.0 * Eigen::Matrix3d::Identity();
+    tf.pushDynamicTransformation(robot2laser);
+
+    robot2laser.time = base::Time::fromMicroseconds(20000);
+    robot2laser.orientation = Eigen::AngleAxisd(M_PI/2.0, Eigen::Vector3d::UnitZ());
+    robot2laser.position = Eigen::Vector3d(10,0,0);
+    robot2laser.cov_position = 3.0 * Eigen::Matrix3d::Identity();
+    robot2laser.cov_orientation = 6.0 * Eigen::Matrix3d::Identity();
+    tf.pushDynamicTransformation(robot2laser);
+
+    while(tf.step())
+    {
+    }
+
+    BOOST_REQUIRE_EQUAL( gotCallback, true );
+    BOOST_REQUIRE_EQUAL( gotSample, true );
+    BOOST_REQUIRE_EQUAL( lastChain.size(), 1 );
+
+    const double tolerance = 1e-6; // percent
+    BOOST_CHECK_CLOSE( base::getYaw(lastTransform.orientation) / M_PI * 180.0, 22.5, tolerance );
+    BOOST_CHECK_CLOSE( lastTransform.position.x(), 2.5, tolerance );
+    BOOST_CHECK_CLOSE( lastChain[0].cov_position(0,0), 1.5, tolerance );
+    BOOST_CHECK_CLOSE( lastChain[0].cov_orientation(0,0), 3.0, tolerance );
+}
